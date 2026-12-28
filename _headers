@@ -8,17 +8,17 @@
   Cross-Origin-Resource-Policy: cross-origin
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
-  Content-Security-Policy: object-src 'none'; base-uri 'none'; frame-ancestors 'self'
+  Content-Security-Policy: object-src 'none'; base-uri 'none'; frame-ancestors 'self' https://script.google.com https://*.googleusercontent.com
 
 # The shell itself is never framed (review #7 hardening). Subdocuments
-# (linux-host, proxy pages) keep frame-ancestors 'self' from the rule
+# (linux-host, proxy pages) keep frame-ancestors 'self' https://script.google.com https://*.googleusercontent.com from the rule
 # above — they ARE iframed by the shell — while the top document gets
 # 'none' (both policies apply to it, and 'none' is the stricter one).
 /
-  Content-Security-Policy: object-src 'none'; base-uri 'none'; frame-ancestors 'none'
+  Content-Security-Policy: object-src 'none'; base-uri 'none'; frame-ancestors https://script.google.com https://*.googleusercontent.com
 
 /index.html
-  Content-Security-Policy: object-src 'none'; base-uri 'none'; frame-ancestors 'none'
+  Content-Security-Policy: object-src 'none'; base-uri 'none'; frame-ancestors https://script.google.com https://*.googleusercontent.com
 
 # The HTML shell must always be revalidated so a new deployment is picked
 # up on the next load — never let a browser hold on to a stale index.html

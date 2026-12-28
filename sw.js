@@ -1,5 +1,5 @@
 // Web OS service worker: Ultraviolet + Bare-Mux.
-// build: 2026-12-22 hang-guard1 + sw-update1 + scratch-js-fix1 + rootrel-fix1 + cookie-redirect1 + cookie-mirror1 + referer-fix1 + postmessage-options1 + dest-preserve1 + locorigin-fix1 + postmessage-array1 + redirect-manual-uv1 + origin-restore1 + fetchmeta1 + cookie-queue2 + cookie-gc1 + mirror-sync2 + scratch-stream1 + label-fix1 + mirror-xhr1 + classfield-fix1 + partial-src-fix1 + attach-nav1 + offline-cache1 + atomic-index1 + dl-fix1 + offline-fix1 + origin-isolation1 + coep-nav1 + load-retry1 + asset-5041 + media-cache1 + importmap-fix1 + body-idle-120s1 + offline-defer1 + reland-index1 + bare-retry1
+// build: 2026-12-28 hang-guard1 + sw-update1 + scratch-js-fix1 + rootrel-fix1 + cookie-redirect1 + cookie-mirror1 + referer-fix1 + postmessage-options1 + dest-preserve1 + locorigin-fix1 + postmessage-array1 + redirect-manual-uv1 + origin-restore1 + fetchmeta1 + cookie-queue2 + cookie-gc1 + mirror-sync2 + scratch-stream1 + label-fix1 + mirror-xhr1 + classfield-fix1 + partial-src-fix1 + attach-nav1 + offline-cache1 + atomic-index1 + dl-fix1 + offline-fix1 + origin-isolation1 + coep-nav1 + load-retry1 + asset-5041 + media-cache1 + importmap-fix1 + body-idle-120s1 + offline-defer1 + reland-index1 + bare-retry1 + storage-cap1
 // Bare-Mux itself runs in a SharedWorker (see /baremux/worker.js); the UV
 // service worker talks to it through the BareClient protocol, and the
 // transport configured from the page (Epoxy over Wisp) does the networking.
@@ -1079,10 +1079,31 @@ setInterval(() => {
  * ------------------------------------------------------------------ */
 
 const SHELL_CACHE = "webos-shell-v1";
-const SHELL_CACHE_CAP = 1500;
+const SHELL_CACHE_CAP = 1000;
+/* Byte cap for the shell cache (storage-cap1, 2026-12-27). Field
+ * report: a device reached 1.2 GB of site data. The entry cap alone
+ * could not prevent that — it was only pruned on SW activation, and
+ * sw.js changes rarely, so hashed assets from build after build
+ * (each deploy renames the changed chunks; a whole-build download
+ * adds ~400 files / ~18 MB) accumulated without bound in between.
+ * The current build's manifest set is ~18 MB and the retained
+ * previous build adds a similar amount, so 256 MB leaves generous
+ * headroom for the Linux image parts and public files while keeping
+ * the cache from ever approaching GB scale again. */
+const SHELL_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+/* A single response larger than this is never stored in the shell
+ * cache (disk images stream through; the parts the Linux app needs
+ * are 8 MiB each and stay cacheable). */
+const SHELL_CACHE_MAX_ENTRY_BYTES = 32 * 1024 * 1024;
+
+let shellPutCount = 0;
+let shellPrunePromise = null;
+let shellPruneLastAt = 0;
 
 function shellCachePut(request, response) {
   if (!response || response.status !== 200) return;
+  const len = Number(response.headers.get("content-length") || 0);
+  if (len > SHELL_CACHE_MAX_ENTRY_BYTES) return;
   const copy = response.clone();
   caches
     .open(SHELL_CACHE)
@@ -1090,6 +1111,191 @@ function shellCachePut(request, response) {
     .catch(() => {
       /* quota / opaque — offline copy is best-effort */
     });
+  // storage-cap1: prune during the SW's lifetime too, not only on
+  // activate. Every 64 stores, check the entry count cheaply and
+  // run the full prune only when the cache is actually over a cap.
+  shellPutCount += 1;
+  if (shellPutCount % 64 === 0) {
+    void maybePruneShellCache();
+  }
+}
+
+async function cachedResponseBytes(cache, key) {
+  try {
+    const hit = await cache.match(key, { ignoreSearch: true });
+    if (!hit) return 0;
+    const len = Number(hit.headers.get("content-length") || 0);
+    if (len > 0) return len;
+    return (await hit.blob()).size;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Bound the shell cache (storage-cap1, 2026-12-27). Three passes,
+ * cache entries only — IndexedDB / localStorage user data is never
+ * touched here:
+ *  1. Generation sweep: when the current build's manifest can be
+ *     fetched, /assets/* entries that are in neither the manifest
+ *     nor the root/LKG index references are stale generations and
+ *     are deleted outright. (Offline, the manifest fetch fails and
+ *     this pass is skipped — nothing is deleted blind.)
+ *  2. Entry cap: oldest non-protected entries beyond the cap go.
+ *  3. Byte cap: oldest non-protected entries go until the measured
+ *     total fits SHELL_CACHE_MAX_BYTES.
+ * Protected throughout: the shell roots, the LKG index, the
+ * manifest, every manifest file, and the assets the root/LKG index
+ * documents reference (the last-known-good build must keep booting
+ * offline). Insertion order is oldest-first.
+ */
+async function pruneShellCache() {
+  if (shellPrunePromise) return shellPrunePromise;
+  shellPrunePromise = (async () => {
+    const stats = { deleted: 0, beforeBytes: 0, afterBytes: 0, entries: 0 };
+    try {
+      const cache = await caches.open(SHELL_CACHE);
+      let keys = await cache.keys();
+      if (keys.length === 0) return stats;
+      // Measure up front (storage-cap2): the byte total decides
+      // whether anything must go, and the same numbers feed the
+      // passes below plus the report back to the page. The old
+      // in-lifetime trigger only looked at the entry COUNT, so a
+      // cache bloated by a few hundred large entries (1.3 GB on a
+      // real device, 2026-12-27) never qualified for a prune.
+      const sizes = new Map();
+      let total = 0;
+      for (const key of keys) {
+        const bytes = await cachedResponseBytes(cache, key);
+        sizes.set(key.url, bytes);
+        total += bytes;
+      }
+      stats.beforeBytes = total;
+      stats.entries = keys.length;
+      const drop = async (key) => {
+        if (await cache.delete(key, { ignoreSearch: true })) {
+          total -= sizes.get(key.url) || 0;
+          stats.deleted += 1;
+          return true;
+        }
+        return false;
+      };
+      const protect = new Set();
+      const addProtect = (p) => protect.add(self.location.origin + p);
+      // Scope-relative base (2026-12-27 field fix): behind the hub
+      // the SW scope is /webos/, so cache keys carry that prefix.
+      // Root-relative protection never matched those keys, and the
+      // generation sweep deleted every current-build pack chunk
+      // (only index-referenced assets survived) — the next app open
+      // then depended on a refetch of a chunk whose generation may
+      // already have rotated off the server. Derive every path
+      // from the registration scope instead of assuming "/".
+      let scopeBase = "/";
+      try {
+        scopeBase = new URL(self.registration.scope).pathname;
+        if (!scopeBase.endsWith("/")) scopeBase += "/";
+      } catch {
+        /* direct origin: "/" */
+      }
+      addProtect(scopeBase);
+      addProtect(scopeBase + "index.html");
+      addProtect(LKG_INDEX_KEY.replace(/^\//, ""));
+      addProtect(scopeBase + "app-manifest.json");
+      let manifestFiles = null;
+      try {
+        const res = await fetch(scopeBase + "app-manifest.json", {
+          cache: "no-store",
+        });
+        if (res && res.status === 200) {
+          const manifest = await res.json();
+          if (manifest && Array.isArray(manifest.files)) {
+            manifestFiles = manifest.files;
+            for (const f of manifestFiles) addProtect(scopeBase + f);
+          }
+        }
+      } catch {
+        /* offline — generation sweep skipped, caps still apply */
+      }
+      for (const indexPath of [scopeBase, LKG_INDEX_KEY]) {
+        try {
+          const hit = await cache.match(
+            new Request(self.location.origin + indexPath),
+            { ignoreSearch: true },
+          );
+          if (hit) {
+            for (const ref of indexAssetRefs(await hit.clone().text())) {
+              addProtect(ref);
+            }
+          }
+        } catch {
+          /* protection is best-effort; the roots above still hold */
+        }
+      }
+      // Pass 1: stale asset generations.
+      if (manifestFiles) {
+        for (const key of keys) {
+          if (protect.has(key.url)) continue;
+          let pathname = "";
+          try {
+            pathname = new URL(key.url).pathname;
+          } catch {
+            continue;
+          }
+          if (pathname.startsWith(scopeBase + "assets/")) {
+            await drop(key);
+          }
+        }
+        keys = await cache.keys();
+      }
+      // Pass 2: entry cap.
+      if (keys.length > SHELL_CACHE_CAP) {
+        let excess = keys.length - SHELL_CACHE_CAP;
+        for (const key of keys) {
+          if (excess <= 0) break;
+          if (protect.has(key.url)) continue;
+          if (await drop(key)) excess -= 1;
+        }
+        keys = await cache.keys();
+      }
+      // Pass 3: byte cap.
+      if (total > SHELL_CACHE_MAX_BYTES) {
+        for (const key of keys) {
+          if (total <= SHELL_CACHE_MAX_BYTES) break;
+          if (protect.has(key.url)) continue;
+          await drop(key);
+        }
+      }
+      stats.afterBytes = total;
+    } catch {
+      /* pruning is best-effort; the cache stays usable */
+    } finally {
+      shellPruneLastAt = Date.now();
+      shellPrunePromise = null;
+    }
+    return stats;
+  })();
+  return shellPrunePromise;
+}
+
+/** Gate for the in-lifetime prune: at most once per 10 minutes
+ *  unless forced (boot / page request). storage-cap2: no entry-count
+ *  pre-check — a bloated cache can sit far below the count cap while
+ *  holding GBs in large entries, which is exactly how a real device
+ *  stayed at 1.3 GB after storage-cap1 shipped. The prune itself
+ *  measures bytes first and deletes nothing when already in bounds. */
+async function maybePruneShellCache(force) {
+  try {
+    if (!force && Date.now() - shellPruneLastAt < 10 * 60 * 1000) return null;
+    const stats = await pruneShellCache();
+    try {
+      await pruneMediaCache(await caches.open(MEDIA_CACHE));
+    } catch {
+      /* best effort */
+    }
+    return stats;
+  } catch {
+    return null;
+  }
 }
 
 async function shellCacheMatch(request) {
@@ -1775,6 +1981,26 @@ self.addEventListener("message", (event) => {
     );
     return;
   }
+  if (event.data.type === "webos:cache-prune") {
+    // storage-cap2: the page asks at every boot (lib/storagePersist)
+    // so an over-cap cache shrinks on startup even when this SW has
+    // been controlling the tab since before the cap existed — the
+    // activate-time prune alone never fires for a long-lived tab or
+    // a device whose SW did not change. Reply carries the measured
+    // before/after so Settings can show what happened.
+    const port = event.ports && event.ports[0];
+    event.waitUntil(
+      (async () => {
+        const stats = await maybePruneShellCache(true);
+        try {
+          if (port) port.postMessage({ type: "webos:cache-prune", stats });
+        } catch {
+          /* port closed */
+        }
+      })(),
+    );
+    return;
+  }
   if (event.data.type === "webos:cache-check" && Array.isArray(event.data.urls)) {
     const port = event.ports && event.ports[0];
     if (!port) return;
@@ -1885,54 +2111,21 @@ self.addEventListener("activate", (event) => {
       // asset URLs by older SW versions, so a poisoned device is
       // cleaned by the SW update alone.
       await prunePoisonedAssetEntries();
-      // Prune the offline cache to its cap (insertion order = oldest
-      // first). The cache itself is never wiped on activation: it is
-      // the offline capability, shared across SW versions.
-      // Offline-boot fix §7-3: boot-critical entries are never
-      // pruned — the shell roots, the LKG, and the assets the LKG
-      // index references (the last-known-good build). Pruning those
-      // is one of the ways a device silently loses offline boot.
+      // Bound the offline cache (storage-cap1): generation sweep +
+      // entry cap + byte cap. The cache itself is never wiped on
+      // activation: it is the offline capability, shared across SW
+      // versions, and boot-critical entries are protected inside
+      // pruneShellCache. This activate-time run is also what cleans
+      // up devices that already accumulated GB-scale caches under
+      // the old entry-cap-only rule.
+      await pruneShellCache();
+      // storage-cap1: same cleanup for the proxied-media cache on
+      // the proxy origin, so an already-bloated device shrinks on
+      // the SW update alone.
       try {
-        const cache = await caches.open(SHELL_CACHE);
-        const keys = await cache.keys();
-        if (keys.length > SHELL_CACHE_CAP) {
-          const protect = new Set();
-          const addProtect = (p) =>
-            protect.add(self.location.origin + p);
-          addProtect("/");
-          addProtect("/index.html");
-          addProtect(LKG_INDEX_KEY);
-          try {
-            const lkg = await cache.match(
-              new Request(self.location.origin + LKG_INDEX_KEY),
-              { ignoreSearch: true },
-            );
-            if (lkg) {
-              for (const ref of indexAssetRefs(await lkg.clone().text())) {
-                addProtect(ref);
-              }
-            }
-            const rootRes = await cache.match(
-              new Request(self.location.origin + "/"),
-              { ignoreSearch: true },
-            );
-            if (rootRes) {
-              for (const ref of indexAssetRefs(await rootRes.clone().text())) {
-                addProtect(ref);
-              }
-            }
-          } catch {
-            /* protection is best-effort; the roots above still hold */
-          }
-          let excess = keys.length - SHELL_CACHE_CAP;
-          for (const key of keys) {
-            if (excess <= 0) break;
-            if (protect.has(key.url)) continue;
-            if (await cache.delete(key)) excess--;
-          }
-        }
+        await pruneMediaCache(await caches.open(MEDIA_CACHE));
       } catch {
-        /* ignore */
+        /* best effort */
       }
       await self.clients.claim();
       // Empty-cache detection (diag §7-2): if the shell cache is
@@ -2005,18 +2198,46 @@ const UV_ENABLED = self.location.search.includes("proxy=1");
 const MEDIA_CACHE = "webos-media-v1";
 const MEDIA_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 const MEDIA_CACHE_MAX_ENTRIES = 512;
+/* Total byte cap (storage-cap1, 2026-12-27): the per-entry limit
+ * above is 64 MB and the old prune bounded only the entry COUNT,
+ * so a few dozen large media files could reach GB scale on the
+ * proxy origin. 128 MB total keeps the repeat-visit benefit (the
+ * voice-clip set that motivated this cache is ~17 MB). */
+const MEDIA_CACHE_TOTAL_MAX_BYTES = 128 * 1024 * 1024;
+let mediaPruneCount = 0;
 
-/** Bound the media cache's growth (media-prune1): keys() comes
- * back in insertion order, so after a store, delete everything
- * beyond the newest MEDIA_CACHE_MAX_ENTRIES. Without a cap the
- * cache grew without limit, and the resulting storage pressure
- * could get the offline SHELL cache evicted by the browser. */
+/** Bound the media cache's growth (media-prune1 + storage-cap1):
+ * keys() comes back in insertion order, so delete oldest-first
+ * until both the entry cap and the total byte cap hold. Measuring
+ * every entry on every store is wasteful, so the byte pass runs
+ * when the entry cap is exceeded, every 16th store, or whenever
+ * the cache holds more than a handful of entries that could be
+ * large. Without a cap the cache grew without limit, and the
+ * resulting storage pressure could get the offline SHELL cache
+ * evicted by the browser. */
 async function pruneMediaCache(cache) {
   try {
-    const keys = await cache.keys();
+    mediaPruneCount += 1;
+    let keys = await cache.keys();
     const excess = keys.length - MEDIA_CACHE_MAX_ENTRIES;
     for (let i = 0; i < excess; i++) {
       await cache.delete(keys[i]);
+    }
+    if (excess > 0) keys = await cache.keys();
+    if (keys.length <= 8 && mediaPruneCount % 16 !== 0) return;
+    const sizes = new Map();
+    let total = 0;
+    for (const key of keys) {
+      const bytes = await cachedResponseBytes(cache, key);
+      sizes.set(key.url, bytes);
+      total += bytes;
+    }
+    if (total <= MEDIA_CACHE_TOTAL_MAX_BYTES) return;
+    for (const key of keys) {
+      if (total <= MEDIA_CACHE_TOTAL_MAX_BYTES) break;
+      if (await cache.delete(key, { ignoreSearch: true })) {
+        total -= sizes.get(key.url) || 0;
+      }
     }
   } catch {
     /* pruning is best-effort */
@@ -2642,7 +2863,22 @@ function uvFetchResponse(event) {
   return guardedFetch(event);
 }
 
+let bootPruneKicked = false;
 self.addEventListener("fetch", (event) => {
+  // storage-cap2: first fetch after this SW (re)starts kicks a
+  // prune check, so even an old page build that never sends the
+  // boot message gets its over-cap cache trimmed. Delayed a few
+  // seconds and fire-and-forget: boot traffic goes first, and the
+  // 10-minute gate inside keeps repeat wakes cheap. Navigation
+  // only — a background media fetch should not wake the sweeper.
+  if (!bootPruneKicked && event.request.mode === "navigate") {
+    bootPruneKicked = true;
+    event.waitUntil(
+      new Promise((resolve) => setTimeout(resolve, 5000)).then(() =>
+        maybePruneShellCache(false),
+      ),
+    );
+  }
   // Keep the worker alive until a pending import-map mirror write
   // lands (review #7: the save must ride event.waitUntil, not a
   // timer the browser can sleep through).
