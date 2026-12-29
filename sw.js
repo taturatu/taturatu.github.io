@@ -1292,6 +1292,19 @@ async function maybePruneShellCache(force) {
     } catch {
       /* best effort */
     }
+    // storage-cap3: delete orphan caches (names no current code
+    // creates). Boot prune only ever trimmed shell+media, so a
+    // legacy cache could hold GBs forever while the settings
+    // screen showed a small shell number (1.1 GB total vs 52 MB
+    // shell, 2026-12-29). Known structural caches survive.
+    try {
+      const keep = new Set([SHELL_CACHE, MEDIA_CACHE, CHUNK_KEY_CACHE, IMPORTMAP_CACHE]);
+      for (const name of await caches.keys()) {
+        if (!keep.has(name)) await caches.delete(name);
+      }
+    } catch {
+      /* best effort */
+    }
     return stats;
   } catch {
     return null;
