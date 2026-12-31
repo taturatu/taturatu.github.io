@@ -3,7 +3,7 @@
 // Why this exists (measured 2026-11-30): both engines open their Wisp
 // uplink lazily, inside the mux worker, when the first request runs.
 // If that one open fails transiently — the server on the other end
-// was briefly congested or restarting (2026-11-30 13:41: tatu's Wisp
+// was briefly congested or restarting (2026-11-30 13:41: self-hosted's Wisp
 // had just been restored and one open did not complete) — the request
 // rejects with the engine's uplink connect error and Ultraviolet
 // renders its error page for what was a sub-second hiccup. The

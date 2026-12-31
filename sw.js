@@ -1,12 +1,50 @@
 // Web OS service worker: Ultraviolet + Bare-Mux.
-// build: 2026-12-30 hang-guard1 + sw-update1 + scratch-js-fix1 + rootrel-fix1 + cookie-redirect1 + cookie-mirror1 + referer-fix1 + postmessage-options1 + dest-preserve1 + locorigin-fix1 + postmessage-array1 + redirect-manual-uv1 + origin-restore1 + fetchmeta1 + cookie-queue2 + cookie-gc1 + mirror-sync2 + scratch-stream1 + label-fix1 + mirror-xhr1 + classfield-fix1 + partial-src-fix1 + attach-nav1 + offline-cache1 + atomic-index1 + dl-fix1 + offline-fix1 + origin-isolation1 + coep-nav1 + load-retry1 + asset-5041 + media-cache1 + importmap-fix1 + body-idle-120s1 + offline-defer1 + reland-index1 + bare-retry1 + storage-cap1
+// build: 2026-12-31 hang-guard1 + sw-update1 + scratch-js-fix1 + rootrel-fix1 + cookie-redirect1 + cookie-mirror1 + referer-fix1 + postmessage-options1 + dest-preserve1 + locorigin-fix1 + postmessage-array1 + redirect-manual-uv1 + origin-restore1 + fetchmeta1 + cookie-queue2 + cookie-gc1 + mirror-sync2 + scratch-stream1 + label-fix1 + mirror-xhr1 + classfield-fix1 + partial-src-fix1 + attach-nav1 + offline-cache1 + atomic-index1 + dl-fix1 + offline-fix1 + origin-isolation1 + coep-nav1 + load-retry1 + asset-5041 + media-cache1 + importmap-fix1 + body-idle-120s1 + offline-defer1 + reland-index1 + bare-retry1
 // Bare-Mux itself runs in a SharedWorker (see /baremux/worker.js); the UV
 // service worker talks to it through the BareClient protocol, and the
 // transport configured from the page (Epoxy over Wisp) does the networking.
 /* global UVServiceWorker */
-importScripts("/uv/uv.bundle.js");
-importScripts("/uv/uv.config.js");
-importScripts("/uv/uv.sw.js");
+/* Deployment base (2026-12-31, hub sub-path build): "" on the root-served
+ * editions, "/webos" when the build is served under a prefix (tatu777
+ * hub serves the same build at /webos/). Derived from this script's own
+ * URL, so the same code works for both: the SW scope is its directory.
+ *   swBase(p)   prefixes a root-absolute app path ("/assets/x" →
+ *               "/webos/assets/x"); already-prefixed paths pass through.
+ *   localPath(p) strips the base from a request pathname so the rest of
+ *               this file keeps judging paths in root terms ("/assets/…"). */
+const SW_BASE = (function () {
+  try {
+    var p = new URL(self.location.href).pathname.replace(/\/sw\.js$/, "/");
+    return p === "/" ? "" : p.replace(/\/+$/, "");
+  } catch (e) {
+    return "";
+  }
+})();
+function swBase(p) {
+  if (!SW_BASE) return p;
+  if (p === "/") return SW_BASE + "/";
+  if (p.charAt(0) === "/" && p !== SW_BASE && p.indexOf(SW_BASE + "/") !== 0) return SW_BASE + p;
+  return p;
+}
+function localPath(p) {
+  if (!SW_BASE) return p;
+  if (p === SW_BASE) return "/";
+  if (p.indexOf(SW_BASE + "/") === 0) return p.slice(SW_BASE.length);
+  return p;
+}
+
+importScripts(swBase("/uv/uv.bundle.js"));
+importScripts(swBase("/uv/uv.config.js"));
+importScripts(swBase("/uv/uv.sw.js"));
+/* Same deployment base for the UV runtime paths the config names. The
+ * config object is shared by reference with UVServiceWorker, so fixing
+ * its paths before construction is enough. */
+if (SW_BASE && self.__uv$config) {
+  var __uvCfg = self.__uv$config;
+  ["handler", "client", "bundle", "config", "sw", "prefix"].forEach(function (k) {
+    if (typeof __uvCfg[k] === "string") __uvCfg[k] = swBase(__uvCfg[k]);
+  });
+}
 
 const uv = new UVServiceWorker();
 
@@ -98,8 +136,9 @@ function rescueLeakedRootRelative(event) {
     if (request.method !== "GET" && request.method !== "HEAD") return null;
     const url = new URL(request.url);
     if (url.origin !== self.location.origin) return null;
-    if (LOCAL_PATHS.has(url.pathname)) return null;
-    if (LOCAL_PATH_PREFIXES.some((p) => url.pathname.startsWith(p))) return null;
+    const lp = localPath(url.pathname);
+    if (LOCAL_PATHS.has(lp)) return null;
+    if (LOCAL_PATH_PREFIXES.some((p) => lp.startsWith(p))) return null;
     const cfg = self.__uv$config;
     const referrer = request.referrer || "";
     if (!cfg || !referrer.startsWith(self.location.origin + cfg.prefix)) return null;
@@ -1079,31 +1118,10 @@ setInterval(() => {
  * ------------------------------------------------------------------ */
 
 const SHELL_CACHE = "webos-shell-v1";
-const SHELL_CACHE_CAP = 1000;
-/* Byte cap for the shell cache (storage-cap1, 2026-12-27). Field
- * report: a device reached 1.2 GB of site data. The entry cap alone
- * could not prevent that — it was only pruned on SW activation, and
- * sw.js changes rarely, so hashed assets from build after build
- * (each deploy renames the changed chunks; a whole-build download
- * adds ~400 files / ~18 MB) accumulated without bound in between.
- * The current build's manifest set is ~18 MB and the retained
- * previous build adds a similar amount, so 256 MB leaves generous
- * headroom for the Linux image parts and public files while keeping
- * the cache from ever approaching GB scale again. */
-const SHELL_CACHE_MAX_BYTES = 256 * 1024 * 1024;
-/* A single response larger than this is never stored in the shell
- * cache (disk images stream through; the parts the Linux app needs
- * are 8 MiB each and stay cacheable). */
-const SHELL_CACHE_MAX_ENTRY_BYTES = 32 * 1024 * 1024;
-
-let shellPutCount = 0;
-let shellPrunePromise = null;
-let shellPruneLastAt = 0;
+const SHELL_CACHE_CAP = 1500;
 
 function shellCachePut(request, response) {
   if (!response || response.status !== 200) return;
-  const len = Number(response.headers.get("content-length") || 0);
-  if (len > SHELL_CACHE_MAX_ENTRY_BYTES) return;
   const copy = response.clone();
   caches
     .open(SHELL_CACHE)
@@ -1111,204 +1129,6 @@ function shellCachePut(request, response) {
     .catch(() => {
       /* quota / opaque — offline copy is best-effort */
     });
-  // storage-cap1: prune during the SW's lifetime too, not only on
-  // activate. Every 64 stores, check the entry count cheaply and
-  // run the full prune only when the cache is actually over a cap.
-  shellPutCount += 1;
-  if (shellPutCount % 64 === 0) {
-    void maybePruneShellCache();
-  }
-}
-
-async function cachedResponseBytes(cache, key) {
-  try {
-    const hit = await cache.match(key, { ignoreSearch: true });
-    if (!hit) return 0;
-    const len = Number(hit.headers.get("content-length") || 0);
-    if (len > 0) return len;
-    return (await hit.blob()).size;
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * Bound the shell cache (storage-cap1, 2026-12-27). Three passes,
- * cache entries only — IndexedDB / localStorage user data is never
- * touched here:
- *  1. Generation sweep: when the current build's manifest can be
- *     fetched, /assets/* entries that are in neither the manifest
- *     nor the root/LKG index references are stale generations and
- *     are deleted outright. (Offline, the manifest fetch fails and
- *     this pass is skipped — nothing is deleted blind.)
- *  2. Entry cap: oldest non-protected entries beyond the cap go.
- *  3. Byte cap: oldest non-protected entries go until the measured
- *     total fits SHELL_CACHE_MAX_BYTES.
- * Protected throughout: the shell roots, the LKG index, the
- * manifest, every manifest file, and the assets the root/LKG index
- * documents reference (the last-known-good build must keep booting
- * offline). Insertion order is oldest-first.
- */
-async function pruneShellCache() {
-  if (shellPrunePromise) return shellPrunePromise;
-  shellPrunePromise = (async () => {
-    const stats = { deleted: 0, beforeBytes: 0, afterBytes: 0, entries: 0 };
-    try {
-      const cache = await caches.open(SHELL_CACHE);
-      let keys = await cache.keys();
-      if (keys.length === 0) return stats;
-      // Measure up front (storage-cap2): the byte total decides
-      // whether anything must go, and the same numbers feed the
-      // passes below plus the report back to the page. The old
-      // in-lifetime trigger only looked at the entry COUNT, so a
-      // cache bloated by a few hundred large entries (1.3 GB on a
-      // real device, 2026-12-27) never qualified for a prune.
-      const sizes = new Map();
-      let total = 0;
-      for (const key of keys) {
-        const bytes = await cachedResponseBytes(cache, key);
-        sizes.set(key.url, bytes);
-        total += bytes;
-      }
-      stats.beforeBytes = total;
-      stats.entries = keys.length;
-      const drop = async (key) => {
-        if (await cache.delete(key, { ignoreSearch: true })) {
-          total -= sizes.get(key.url) || 0;
-          stats.deleted += 1;
-          return true;
-        }
-        return false;
-      };
-      const protect = new Set();
-      const addProtect = (p) => protect.add(self.location.origin + p);
-      // Scope-relative base (2026-12-27 field fix): behind the hub
-      // the SW scope is /webos/, so cache keys carry that prefix.
-      // Root-relative protection never matched those keys, and the
-      // generation sweep deleted every current-build pack chunk
-      // (only index-referenced assets survived) — the next app open
-      // then depended on a refetch of a chunk whose generation may
-      // already have rotated off the server. Derive every path
-      // from the registration scope instead of assuming "/".
-      let scopeBase = "/";
-      try {
-        scopeBase = new URL(self.registration.scope).pathname;
-        if (!scopeBase.endsWith("/")) scopeBase += "/";
-      } catch {
-        /* direct origin: "/" */
-      }
-      addProtect(scopeBase);
-      addProtect(scopeBase + "index.html");
-      addProtect(LKG_INDEX_KEY.replace(/^\//, ""));
-      addProtect(scopeBase + "app-manifest.json");
-      let manifestFiles = null;
-      try {
-        const res = await fetch(scopeBase + "app-manifest.json", {
-          cache: "no-store",
-        });
-        if (res && res.status === 200) {
-          const manifest = await res.json();
-          if (manifest && Array.isArray(manifest.files)) {
-            manifestFiles = manifest.files;
-            for (const f of manifestFiles) addProtect(scopeBase + f);
-          }
-        }
-      } catch {
-        /* offline — generation sweep skipped, caps still apply */
-      }
-      for (const indexPath of [scopeBase, LKG_INDEX_KEY]) {
-        try {
-          const hit = await cache.match(
-            new Request(self.location.origin + indexPath),
-            { ignoreSearch: true },
-          );
-          if (hit) {
-            for (const ref of indexAssetRefs(await hit.clone().text())) {
-              addProtect(ref);
-            }
-          }
-        } catch {
-          /* protection is best-effort; the roots above still hold */
-        }
-      }
-      // Pass 1: stale asset generations.
-      if (manifestFiles) {
-        for (const key of keys) {
-          if (protect.has(key.url)) continue;
-          let pathname = "";
-          try {
-            pathname = new URL(key.url).pathname;
-          } catch {
-            continue;
-          }
-          if (pathname.startsWith(scopeBase + "assets/")) {
-            await drop(key);
-          }
-        }
-        keys = await cache.keys();
-      }
-      // Pass 2: entry cap.
-      if (keys.length > SHELL_CACHE_CAP) {
-        let excess = keys.length - SHELL_CACHE_CAP;
-        for (const key of keys) {
-          if (excess <= 0) break;
-          if (protect.has(key.url)) continue;
-          if (await drop(key)) excess -= 1;
-        }
-        keys = await cache.keys();
-      }
-      // Pass 3: byte cap.
-      if (total > SHELL_CACHE_MAX_BYTES) {
-        for (const key of keys) {
-          if (total <= SHELL_CACHE_MAX_BYTES) break;
-          if (protect.has(key.url)) continue;
-          await drop(key);
-        }
-      }
-      stats.afterBytes = total;
-    } catch {
-      /* pruning is best-effort; the cache stays usable */
-    } finally {
-      shellPruneLastAt = Date.now();
-      shellPrunePromise = null;
-    }
-    return stats;
-  })();
-  return shellPrunePromise;
-}
-
-/** Gate for the in-lifetime prune: at most once per 10 minutes
- *  unless forced (boot / page request). storage-cap2: no entry-count
- *  pre-check — a bloated cache can sit far below the count cap while
- *  holding GBs in large entries, which is exactly how a real device
- *  stayed at 1.3 GB after storage-cap1 shipped. The prune itself
- *  measures bytes first and deletes nothing when already in bounds. */
-async function maybePruneShellCache(force) {
-  try {
-    if (!force && Date.now() - shellPruneLastAt < 10 * 60 * 1000) return null;
-    const stats = await pruneShellCache();
-    try {
-      await pruneMediaCache(await caches.open(MEDIA_CACHE));
-    } catch {
-      /* best effort */
-    }
-    // storage-cap3: delete orphan caches (names no current code
-    // creates). Boot prune only ever trimmed shell+media, so a
-    // legacy cache could hold GBs forever while the settings
-    // screen showed a small shell number (1.1 GB total vs 52 MB
-    // shell, 2026-12-29). Known structural caches survive.
-    try {
-      const keep = new Set([SHELL_CACHE, MEDIA_CACHE, CHUNK_KEY_CACHE, IMPORTMAP_CACHE]);
-      for (const name of await caches.keys()) {
-        if (!keep.has(name)) await caches.delete(name);
-      }
-    } catch {
-      /* best effort */
-    }
-    return stats;
-  } catch {
-    return null;
-  }
 }
 
 async function shellCacheMatch(request) {
@@ -1348,6 +1168,7 @@ async function shellCacheMatch(request) {
 
 function isHtmlForJsAsset(pathname, response) {
   if (!pathname || !response) return false;
+  pathname = localPath(pathname);
   if (!pathname.startsWith("/assets/") || !pathname.endsWith(".js")) return false;
   const type = (response.headers.get("content-type") || "").toLowerCase();
   return type.includes("text/html");
@@ -1380,7 +1201,7 @@ async function prunePoisonedAssetEntries() {
       } catch {
         continue;
       }
-      if (!pathname.startsWith("/assets/") || !pathname.endsWith(".js")) continue;
+      if (!localPath(pathname).startsWith("/assets/") || !pathname.endsWith(".js")) continue;
       const hit = await cache.match(key, { ignoreSearch: true });
       if (hit && isHtmlForJsAsset(pathname, hit)) {
         await cache.delete(key, { ignoreSearch: true });
@@ -1540,6 +1361,7 @@ function startsWithChunkMagic(buf) {
 }
 
 function isEncryptedChunkPath(pathname) {
+  pathname = localPath(pathname);
   return pathname.startsWith("/assets/") && pathname.endsWith(".js");
 }
 
@@ -1686,14 +1508,14 @@ function indexAssetRefs(html) {
   const refs = new Set();
   const re = /assets\/[\w.()\-]+\.(?:js|css)/g;
   let m;
-  while ((m = re.exec(html)) !== null) refs.add("/" + m[0]);
+  while ((m = re.exec(html)) !== null) refs.add(swBase("/" + m[0]));
   return [...refs];
 }
 
 async function cacheHasPath(pathname) {
   try {
     const cache = await caches.open(SHELL_CACHE);
-    const hit = await cache.match(new Request(self.location.origin + pathname), {
+    const hit = await cache.match(new Request(self.location.origin + swBase(pathname)), {
       ignoreSearch: true,
     });
     return !!hit;
@@ -1721,7 +1543,7 @@ async function shellIndexPut(request, response) {
         }
         if (res && res.status === 200) {
           const cache = await caches.open(SHELL_CACHE);
-          await cache.put(new Request(self.location.origin + ref), res);
+          await cache.put(new Request(self.location.origin + swBase(ref)), res);
         }
       } catch {
         /* still missing — the guard below keeps the old index */
@@ -1731,7 +1553,7 @@ async function shellIndexPut(request, response) {
     const cache = await caches.open(SHELL_CACHE);
     await cache.put(request, response.clone());
     await cache.put(
-      new Request(self.location.origin + LKG_INDEX_KEY),
+      new Request(self.location.origin + swBase(LKG_INDEX_KEY)),
       response.clone(),
     );
   } catch {
@@ -1753,7 +1575,7 @@ async function indexResponseUnsafe(response) {
 }
 
 async function lkgIndexResponse() {
-  return shellCacheMatch(new Request(self.location.origin + LKG_INDEX_KEY));
+  return shellCacheMatch(new Request(self.location.origin + swBase(LKG_INDEX_KEY)));
 }
 
 /** Synchronous eligibility check (the fetch handler must decide
@@ -1767,8 +1589,9 @@ function offlineCacheEligible(request) {
     return false;
   }
   if (url.origin !== self.location.origin) return false;
-  if (url.pathname === "/sw.js") return false;
-  if (url.pathname.startsWith("/service/")) return false;
+  const lp = localPath(url.pathname);
+  if (lp === "/sw.js") return false;
+  if (lp.startsWith("/service/")) return false;
   if (request.headers.has("range")) return false;
   return true;
 }
@@ -1778,13 +1601,14 @@ async function handleOfflineCache(event) {
   const url = new URL(request.url);
   const bypass = request.cache === "no-store" || request.cache === "reload";
   const isNavigation = request.mode === "navigate";
-  const isHashedAsset = url.pathname.startsWith("/assets/");
+  const reqPath = localPath(url.pathname);
+  const isHashedAsset = reqPath.startsWith("/assets/");
   // Anything that can carry the shell's index document: navigations
   // (the Pages SPA fallback answers every route with the index) and
   // direct fetches of / or /index.html (the background downloader's
   // landing step, update polls).
   const isIndexDoc =
-    isNavigation || url.pathname === "/" || url.pathname === "/index.html";
+    isNavigation || reqPath === "/" || reqPath === "/index.html";
 
   if (!bypass && isHashedAsset) {
     const hit = await shellCacheMatch(request);
@@ -1843,8 +1667,8 @@ async function handleOfflineCache(event) {
     }
     if (isNavigation) {
       const root =
-        (await shellCacheMatch(new Request(self.location.origin + "/"))) ||
-        (await shellCacheMatch(new Request(self.location.origin + "/index.html")));
+        (await shellCacheMatch(new Request(self.location.origin + swBase("/")))) ||
+        (await shellCacheMatch(new Request(self.location.origin + swBase("/index.html"))));
       if (root) {
         if (await indexResponseUnsafe(root)) {
           const lkg = await lkgIndexResponse();
@@ -1941,11 +1765,11 @@ self.addEventListener("message", (event) => {
         // the previous index stays.
         try {
           const res = await fetch(
-            new Request(self.location.origin + "/", { cache: "no-store" }),
+            new Request(self.location.origin + swBase("/"), { cache: "no-store" }),
           );
           if (res && res.status === 200) {
             await shellIndexPut(
-              new Request(self.location.origin + "/"),
+              new Request(self.location.origin + swBase("/")),
               res,
             );
           }
@@ -1994,26 +1818,6 @@ self.addEventListener("message", (event) => {
     );
     return;
   }
-  if (event.data.type === "webos:cache-prune") {
-    // storage-cap2: the page asks at every boot (lib/storagePersist)
-    // so an over-cap cache shrinks on startup even when this SW has
-    // been controlling the tab since before the cap existed — the
-    // activate-time prune alone never fires for a long-lived tab or
-    // a device whose SW did not change. Reply carries the measured
-    // before/after so Settings can show what happened.
-    const port = event.ports && event.ports[0];
-    event.waitUntil(
-      (async () => {
-        const stats = await maybePruneShellCache(true);
-        try {
-          if (port) port.postMessage({ type: "webos:cache-prune", stats });
-        } catch {
-          /* port closed */
-        }
-      })(),
-    );
-    return;
-  }
   if (event.data.type === "webos:cache-check" && Array.isArray(event.data.urls)) {
     const port = event.ports && event.ports[0];
     if (!port) return;
@@ -2023,7 +1827,7 @@ self.addEventListener("message", (event) => {
         try {
           const cache = await caches.open(SHELL_CACHE);
           for (const rel of event.data.urls) {
-            const abs = new URL("/" + String(rel).replace(/^\//, ""), self.location.origin).href;
+            const abs = new URL(swBase("/" + String(rel).replace(/^\//, "")), self.location.origin).href;
             let hit = await cache.match(abs, { ignoreSearch: true });
             if (!hit && rel === "index.html") {
               // The index document is stored under "/" (the
@@ -2033,8 +1837,8 @@ self.addEventListener("message", (event) => {
               // gap repair re-downloaded the whole build on every
               // session (field report 2026-12-18).
               hit =
-                (await cache.match(self.location.origin + "/", { ignoreSearch: true })) ||
-                (await cache.match(self.location.origin + LKG_INDEX_KEY, { ignoreSearch: true }));
+                (await cache.match(self.location.origin + swBase("/"), { ignoreSearch: true })) ||
+                (await cache.match(self.location.origin + swBase(LKG_INDEX_KEY), { ignoreSearch: true }));
             }
             if (!hit) missing.push(rel);
           }
@@ -2074,15 +1878,30 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
       try {
-        const res = await fetch("/");
+        const res = await fetch(swBase("/"));
         if (res && res.status === 200) {
           await shellIndexPut(
-            new Request(self.location.origin + "/"),
+            new Request(self.location.origin + swBase("/")),
             res,
           );
         }
       } catch {
         /* offline install — runtime caching will fill in later */
+      }
+      // PWA shell extras (2026-12-28): pre-cache the manifest and
+      // icons so the installed app still has its identity offline.
+      // Best-effort and limited to same-origin static paths — the
+      // /service/ proxy traffic is untouched.
+      try {
+        const cache = await caches.open(SHELL_CACHE);
+        for (const p of ["/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"]) {
+          const req = new Request(self.location.origin + swBase(p));
+          if (await cache.match(req, { ignoreSearch: true })) continue;
+          const r = await fetch(req);
+          if (r && r.status === 200) await cache.put(req, r.clone());
+        }
+      } catch {
+        /* offline install or quota — runtime caching fills in later */
       }
     })(),
   );
@@ -2098,11 +1917,11 @@ self.addEventListener("activate", (event) => {
       // from a root whose build is completely cached.
       try {
         const cache = await caches.open(SHELL_CACHE);
-        const rootReq = new Request(self.location.origin + "/");
+        const rootReq = new Request(self.location.origin + swBase("/"));
         let root = await cache.match(rootReq, { ignoreSearch: true });
         if (!root) {
           try {
-            const res = await fetch("/");
+            const res = await fetch(swBase("/"));
             if (res && res.status === 200) {
               await cache.put(rootReq, res.clone());
               root = res;
@@ -2112,7 +1931,7 @@ self.addEventListener("activate", (event) => {
           }
         }
         if (root && !(await indexResponseUnsafe(root))) {
-          const lkgReq = new Request(self.location.origin + LKG_INDEX_KEY);
+          const lkgReq = new Request(self.location.origin + swBase(LKG_INDEX_KEY));
           if (!(await cache.match(lkgReq, { ignoreSearch: true }))) {
             await cache.put(lkgReq, root.clone());
           }
@@ -2124,21 +1943,54 @@ self.addEventListener("activate", (event) => {
       // asset URLs by older SW versions, so a poisoned device is
       // cleaned by the SW update alone.
       await prunePoisonedAssetEntries();
-      // Bound the offline cache (storage-cap1): generation sweep +
-      // entry cap + byte cap. The cache itself is never wiped on
-      // activation: it is the offline capability, shared across SW
-      // versions, and boot-critical entries are protected inside
-      // pruneShellCache. This activate-time run is also what cleans
-      // up devices that already accumulated GB-scale caches under
-      // the old entry-cap-only rule.
-      await pruneShellCache();
-      // storage-cap1: same cleanup for the proxied-media cache on
-      // the proxy origin, so an already-bloated device shrinks on
-      // the SW update alone.
+      // Prune the offline cache to its cap (insertion order = oldest
+      // first). The cache itself is never wiped on activation: it is
+      // the offline capability, shared across SW versions.
+      // Offline-boot fix §7-3: boot-critical entries are never
+      // pruned — the shell roots, the LKG, and the assets the LKG
+      // index references (the last-known-good build). Pruning those
+      // is one of the ways a device silently loses offline boot.
       try {
-        await pruneMediaCache(await caches.open(MEDIA_CACHE));
+        const cache = await caches.open(SHELL_CACHE);
+        const keys = await cache.keys();
+        if (keys.length > SHELL_CACHE_CAP) {
+          const protect = new Set();
+          const addProtect = (p) =>
+            protect.add(self.location.origin + swBase(p));
+          addProtect("/");
+          addProtect("/index.html");
+          addProtect(LKG_INDEX_KEY);
+          try {
+            const lkg = await cache.match(
+              new Request(self.location.origin + swBase(LKG_INDEX_KEY)),
+              { ignoreSearch: true },
+            );
+            if (lkg) {
+              for (const ref of indexAssetRefs(await lkg.clone().text())) {
+                addProtect(ref);
+              }
+            }
+            const rootRes = await cache.match(
+              new Request(self.location.origin + swBase("/")),
+              { ignoreSearch: true },
+            );
+            if (rootRes) {
+              for (const ref of indexAssetRefs(await rootRes.clone().text())) {
+                addProtect(ref);
+              }
+            }
+          } catch {
+            /* protection is best-effort; the roots above still hold */
+          }
+          let excess = keys.length - SHELL_CACHE_CAP;
+          for (const key of keys) {
+            if (excess <= 0) break;
+            if (protect.has(key.url)) continue;
+            if (await cache.delete(key)) excess--;
+          }
+        }
       } catch {
-        /* best effort */
+        /* ignore */
       }
       await self.clients.claim();
       // Empty-cache detection (diag §7-2): if the shell cache is
@@ -2150,7 +2002,7 @@ self.addEventListener("activate", (event) => {
         const keys = await cache.keys();
         const hasRoot = keys.some((k) => {
           try {
-            return new URL(k.url).pathname === "/";
+            return localPath(new URL(k.url).pathname) === "/";
           } catch {
             return false;
           }
@@ -2211,46 +2063,18 @@ const UV_ENABLED = self.location.search.includes("proxy=1");
 const MEDIA_CACHE = "webos-media-v1";
 const MEDIA_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 const MEDIA_CACHE_MAX_ENTRIES = 512;
-/* Total byte cap (storage-cap1, 2026-12-27): the per-entry limit
- * above is 64 MB and the old prune bounded only the entry COUNT,
- * so a few dozen large media files could reach GB scale on the
- * proxy origin. 128 MB total keeps the repeat-visit benefit (the
- * voice-clip set that motivated this cache is ~17 MB). */
-const MEDIA_CACHE_TOTAL_MAX_BYTES = 128 * 1024 * 1024;
-let mediaPruneCount = 0;
 
-/** Bound the media cache's growth (media-prune1 + storage-cap1):
- * keys() comes back in insertion order, so delete oldest-first
- * until both the entry cap and the total byte cap hold. Measuring
- * every entry on every store is wasteful, so the byte pass runs
- * when the entry cap is exceeded, every 16th store, or whenever
- * the cache holds more than a handful of entries that could be
- * large. Without a cap the cache grew without limit, and the
- * resulting storage pressure could get the offline SHELL cache
- * evicted by the browser. */
+/** Bound the media cache's growth (media-prune1): keys() comes
+ * back in insertion order, so after a store, delete everything
+ * beyond the newest MEDIA_CACHE_MAX_ENTRIES. Without a cap the
+ * cache grew without limit, and the resulting storage pressure
+ * could get the offline SHELL cache evicted by the browser. */
 async function pruneMediaCache(cache) {
   try {
-    mediaPruneCount += 1;
-    let keys = await cache.keys();
+    const keys = await cache.keys();
     const excess = keys.length - MEDIA_CACHE_MAX_ENTRIES;
     for (let i = 0; i < excess; i++) {
       await cache.delete(keys[i]);
-    }
-    if (excess > 0) keys = await cache.keys();
-    if (keys.length <= 8 && mediaPruneCount % 16 !== 0) return;
-    const sizes = new Map();
-    let total = 0;
-    for (const key of keys) {
-      const bytes = await cachedResponseBytes(cache, key);
-      sizes.set(key.url, bytes);
-      total += bytes;
-    }
-    if (total <= MEDIA_CACHE_TOTAL_MAX_BYTES) return;
-    for (const key of keys) {
-      if (total <= MEDIA_CACHE_TOTAL_MAX_BYTES) break;
-      if (await cache.delete(key, { ignoreSearch: true })) {
-        total -= sizes.get(key.url) || 0;
-      }
     }
   } catch {
     /* pruning is best-effort */
@@ -2416,7 +2240,7 @@ const plainModuleRealUrl = new Map(); // plain rest -> real URL
  * kicked off at script evaluation so it races ahead of the first
  * fetch, and the async repair path awaits it explicitly. */
 const IMPORTMAP_CACHE = "webos-importmap-v1";
-const IMPORTMAP_KEY = self.location.origin + "/__webos_importmap_state.json";
+const IMPORTMAP_KEY = self.location.origin + swBase("/__webos_importmap_state.json");
 let importMapRestoreP = null;
 let importMapRestoreDone = false;
 let importMapPersistP = null;
@@ -2625,6 +2449,282 @@ function rewriteBareSpecifiersInJs(text, entries, cfg) {
     .replace(/(\bimport\s*\(\s*["'])([^"']+)(["'])/g, swap);
 }
 
+/* Streaming import-map repair (perf-client1, 2026-12-30).
+ *
+ * maybeRepairImportMap used to run response.clone().text() on EVERY
+ * HTML/JS response up to 2 MB before even checking for an import
+ * map. Reading the clone to the end makes the tee buffer the whole
+ * body for the untouched branch anyway, so every script and every
+ * navigation paid a full buffer + UTF-8 decode + regex scan for a
+ * repair that almost never applies.
+ *
+ * Both halves now repair as a stream (same latin1 byte-mapping +
+ * holdback technique as makeLabelRepairStream above):
+ *  - JS: bytes pass through untouched unless a "../" specifier (or,
+ *    for a document with a registered import map, a bare specifier
+ *    the map knows) actually appears. Matches crossing a chunk
+ *    boundary are deferred whole with a 1 KB holdback tail.
+ *  - HTML: the document streams through until a
+ *    <script ... type="importmap" ...> tag appears; only that map's
+ *    body (up to its </script>) is buffered, then rewritten.
+ * A document/module without an import map is never buffered. */
+const IMPORTMAP_JS_HOLDBACK = 1024;
+const PARENT_IMPORT_PATTERNS = [
+  /(\bfrom\s*["'])(\.\.\/[^"']*)(["'])/g,
+  /(\bimport\s*["'])(\.\.\/[^"']*)(["'])/g,
+  /(\bimport\s*\(\s*["'])(\.\.\/[^"']*)(["'])/g,
+];
+const BARE_IMPORT_PATTERNS = [
+  /(\bfrom\s*["'])([^"']+)(["'])/g,
+  /(\bimport\s*["'])([^"']+)(["'])/g,
+  /(\bimport\s*\(\s*["'])([^"']+)(["'])/g,
+];
+
+/** The two JS repairs (the same rewrites repairParentImportsInJs and
+ *  rewriteBareSpecifiersInJs did to the whole body before). */
+function applyImportMapJsRepairs(text, moduleUrl, cfg, entries) {
+  let out = text;
+  if (out.includes("../")) out = repairParentImportsInJs(out, moduleUrl, cfg);
+  if (entries) out = rewriteBareSpecifiersInJs(out, entries, cfg);
+  return out;
+}
+
+/** Match ranges in `text` that a repair would change: the stream
+ *  defers any match crossing its emit boundary until it is whole. */
+function importMapRepairRanges(text, entries) {
+  const ranges = [];
+  for (const re of PARENT_IMPORT_PATTERNS) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      ranges.push([m.index, m.index + m[0].length]);
+      if (m[0].length === 0) re.lastIndex++;
+    }
+  }
+  if (entries) {
+    for (const re of BARE_IMPORT_PATTERNS) {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        if (isBareSpecifier(m[2])) ranges.push([m.index, m.index + m[0].length]);
+        if (m[0].length === 0) re.lastIndex++;
+      }
+    }
+  }
+  return ranges;
+}
+
+function makeImportMapJsStream(moduleUrl, cfg, entries, counters) {
+  let carry = "";
+  let passthrough = false;
+  return new TransformStream({
+    transform(chunk, controller) {
+      if (passthrough) {
+        controller.enqueue(chunk);
+        return;
+      }
+      try {
+        carry += bytesToLatin1(chunk);
+        let cut = Math.max(0, carry.length - IMPORTMAP_JS_HOLDBACK);
+        // Defer every match that straddles the emit boundary, whole.
+        const ranges = importMapRepairRanges(carry, entries);
+        for (let guard = 0; guard < 64; guard++) {
+          let moved = false;
+          for (const [st, en] of ranges) {
+            if (st < cut && en > cut) {
+              cut = st;
+              moved = true;
+            }
+          }
+          if (!moved) break;
+        }
+        if (cut > 0) {
+          const head = carry.slice(0, cut);
+          carry = carry.slice(cut);
+          const repaired = applyImportMapJsRepairs(head, moduleUrl, cfg, entries);
+          if (repaired !== head && counters) {
+            counters.jsRewritten = (counters.jsRewritten || 0) + 1;
+          }
+          controller.enqueue(latin1ToBytes(repaired));
+        }
+      } catch {
+        // A repair failure must never break the asset: send what is
+        // left untouched and pass every later chunk straight through.
+        passthrough = true;
+        if (carry) {
+          controller.enqueue(latin1ToBytes(carry));
+          carry = "";
+        }
+        controller.enqueue(chunk);
+      }
+    },
+    flush(controller) {
+      if (passthrough || !carry) return;
+      try {
+        const repaired = applyImportMapJsRepairs(carry, moduleUrl, cfg, entries);
+        if (repaired !== carry && counters) {
+          counters.jsRewritten = (counters.jsRewritten || 0) + 1;
+        }
+        controller.enqueue(latin1ToBytes(repaired));
+      } catch {
+        controller.enqueue(latin1ToBytes(carry));
+      }
+      carry = "";
+    },
+  });
+}
+
+const HTML_IMPORTMAP_OPEN_RE = /\btype\s*=\s*["']importmap["']/i;
+const HTML_STREAM_TAIL = 16;
+
+function makeImportMapHtmlStream(documentUrl, cfg, counters) {
+  const docEntries = new Map();
+  let carry = "";
+  let state = "text"; // text | tag | body | pass
+  let bodyChunks = [];
+  let bodyLen = 0;
+
+  const emitMap = (controller, closeTag) => {
+    // The map body is UTF-8 text: decode, rewrite the JSON, encode.
+    let raw = new Uint8Array(bodyLen);
+    let off = 0;
+    for (const c of bodyChunks) {
+      raw.set(c, off);
+      off += c.length;
+    }
+    bodyChunks = [];
+    bodyLen = 0;
+    let outBytes = raw;
+    try {
+      const text = new TextDecoder().decode(raw);
+      const rewritten = rewriteImportMapJson(text, documentUrl, cfg, docEntries);
+      if (rewritten !== null) outBytes = new TextEncoder().encode(rewritten);
+    } catch {
+      outBytes = raw;
+    }
+    controller.enqueue(outBytes);
+    controller.enqueue(latin1ToBytes(closeTag));
+    if (docEntries.size > 0) rememberImportMap(documentUrl, docEntries);
+  };
+
+  const process = (controller) => {
+    for (;;) {
+      if (state === "pass") {
+        if (carry) {
+          controller.enqueue(latin1ToBytes(carry));
+          carry = "";
+        }
+        return;
+      }
+      if (state === "text") {
+        const idx = carry.toLowerCase().indexOf("<script");
+        if (idx === -1) {
+          const keep = Math.min(carry.length, HTML_STREAM_TAIL);
+          const emitLen = carry.length - keep;
+          if (emitLen > 0) {
+            controller.enqueue(latin1ToBytes(carry.slice(0, emitLen)));
+            carry = carry.slice(emitLen);
+          }
+          return;
+        }
+        if (idx > 0) {
+          controller.enqueue(latin1ToBytes(carry.slice(0, idx)));
+          carry = carry.slice(idx);
+        }
+        state = "tag";
+        continue;
+      }
+      if (state === "tag") {
+        const gt = carry.indexOf(">");
+        if (gt === -1) {
+          if (carry.length > 8192) {
+            // not a real tag opener — release one byte and keep scanning
+            controller.enqueue(latin1ToBytes(carry.slice(0, 1)));
+            carry = carry.slice(1);
+            state = "text";
+            continue;
+          }
+          return;
+        }
+        const tag = carry.slice(0, gt + 1);
+        carry = carry.slice(gt + 1);
+        controller.enqueue(latin1ToBytes(tag));
+        if (HTML_IMPORTMAP_OPEN_RE.test(tag)) {
+          counters.htmlMapSeen = (counters.htmlMapSeen || 0) + 1;
+          state = "body";
+          bodyChunks = [];
+          bodyLen = 0;
+        } else {
+          state = "text";
+        }
+        continue;
+      }
+      // state === "body"
+      const ci = carry.toLowerCase().indexOf("</script");
+      if (ci === -1) {
+        const keep = Math.min(carry.length, HTML_STREAM_TAIL);
+        const take = carry.length - keep;
+        if (take > 0) {
+          const bytes = latin1ToBytes(carry.slice(0, take));
+          bodyChunks.push(bytes);
+          bodyLen += bytes.length;
+          carry = carry.slice(take);
+        }
+        if (bodyLen > IMPORTMAP_JS_MAX_BYTES) {
+          // runaway (unclosed) body — give up and stream the rest as-is
+          for (const b of bodyChunks) controller.enqueue(b);
+          bodyChunks = [];
+          bodyLen = 0;
+          state = "pass";
+        }
+        return;
+      }
+      if (ci > 0) {
+        const bytes = latin1ToBytes(carry.slice(0, ci));
+        bodyChunks.push(bytes);
+        bodyLen += bytes.length;
+        carry = carry.slice(ci);
+      }
+      const gt = carry.indexOf(">");
+      if (gt === -1) return; // wait for the rest of the close tag
+      const closeTag = carry.slice(0, gt + 1);
+      carry = carry.slice(gt + 1);
+      emitMap(controller, closeTag);
+      state = "text";
+    }
+  };
+
+  return new TransformStream({
+    transform(chunk, controller) {
+      try {
+        carry += bytesToLatin1(chunk);
+        process(controller);
+      } catch {
+        // Never break the document for a repair failure.
+        state = "pass";
+        if (carry) {
+          controller.enqueue(latin1ToBytes(carry));
+          carry = "";
+        }
+        controller.enqueue(chunk);
+      }
+    },
+    flush(controller) {
+      if (state === "body") {
+        // unclosed map script: emit the buffered body and tail as-is
+        for (const b of bodyChunks) controller.enqueue(b);
+        bodyChunks = [];
+        bodyLen = 0;
+      }
+      if (carry) {
+        controller.enqueue(latin1ToBytes(carry));
+        carry = "";
+      }
+      if (docEntries.size > 0) rememberImportMap(documentUrl, docEntries);
+    },
+  });
+}
+
 async function maybeRepairImportMap(response, request, knownLength) {
   try {
     const cfg = self.__uv$config;
@@ -2635,48 +2735,39 @@ async function maybeRepairImportMap(response, request, knownLength) {
     if (!isHtml && !isJs) return response;
     // knownLength is the ORIGINAL response's content-length,
     // captured in guardedFetch before the repair chain deleted
-    // the header (importmap-size1). Oversized JS is returned
-    // exactly as received — still streaming — instead of being
-    // buffered whole by the clone().text() below.
+    // the header (importmap-size1). Oversized bodies are returned
+    // exactly as received — still streaming.
     const len = knownLength || Number(response.headers.get("content-length") || 0);
     if (len > IMPORTMAP_JS_MAX_BYTES) return response;
     const target = displayUrl(request.url);
     const counters = (self.__mapCounters = self.__mapCounters || {});
+    if (isHtml) {
+      // Stream the document through the map rewrite (perf-client1):
+      // no clone().text() full buffer — pages without an import map
+      // pass through byte-identical as a stream.
+      const headers = new Headers(response.headers);
+      headers.delete("content-length");
+      headers.delete("content-encoding");
+      return new Response(
+        response.body.pipeThrough(makeImportMapHtmlStream(target, cfg, counters)),
+        { status: response.status, statusText: response.statusText, headers },
+      );
+    }
     // After an SW nap the maps may still be restoring; this path is
     // async already, so wait for the mirror before consulting them.
-    if (isJs && importMapByDoc.size === 0) await restoreImportMaps();
-    const entries = isJs ? importMapForRequest(request, target) : null;
-    if (isJs) {
-      counters.jsSeen = (counters.jsSeen || 0) + 1;
-      if (entries) counters.jsMapHit = (counters.jsMapHit || 0) + 1;
-    }
-    const text = await response.clone().text();
-    let repaired = text;
-    if (isHtml) {
-      if (!/\btype\s*=\s*["']importmap["']/.test(text)) return response;
-      counters.htmlMapSeen = (counters.htmlMapSeen || 0) + 1;
-      const docEntries = new Map();
-      repaired = repairImportMapsInHtml(text, target, cfg, docEntries);
-      rememberImportMap(target, docEntries);
-    } else {
-      if (!text.includes("../") && !entries) return response;
-      if (text.includes("../")) {
-        repaired = repairParentImportsInJs(repaired, target, cfg);
-      }
-      if (entries) {
-        repaired = rewriteBareSpecifiersInJs(repaired, entries, cfg);
-      }
-      if (repaired !== text) counters.jsRewritten = (counters.jsRewritten || 0) + 1;
-    }
-    if (repaired === text) return response;
+    if (importMapByDoc.size === 0) await restoreImportMaps();
+    const entries = importMapForRequest(request, target);
+    counters.jsSeen = (counters.jsSeen || 0) + 1;
+    if (entries) counters.jsMapHit = (counters.jsMapHit || 0) + 1;
+    // Untouched JS streams through byte-for-byte; the stream only
+    // rewrites actual matches (perf-client1).
     const headers = new Headers(response.headers);
     headers.delete("content-length");
     headers.delete("content-encoding");
-    return new Response(repaired, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
+    return new Response(
+      response.body.pipeThrough(makeImportMapJsStream(target, cfg, entries, counters)),
+      { status: response.status, statusText: response.statusText, headers },
+    );
   } catch {
     return response;
   }
@@ -2876,22 +2967,7 @@ function uvFetchResponse(event) {
   return guardedFetch(event);
 }
 
-let bootPruneKicked = false;
 self.addEventListener("fetch", (event) => {
-  // storage-cap2: first fetch after this SW (re)starts kicks a
-  // prune check, so even an old page build that never sends the
-  // boot message gets its over-cap cache trimmed. Delayed a few
-  // seconds and fire-and-forget: boot traffic goes first, and the
-  // 10-minute gate inside keeps repeat wakes cheap. Navigation
-  // only — a background media fetch should not wake the sweeper.
-  if (!bootPruneKicked && event.request.mode === "navigate") {
-    bootPruneKicked = true;
-    event.waitUntil(
-      new Promise((resolve) => setTimeout(resolve, 5000)).then(() =>
-        maybePruneShellCache(false),
-      ),
-    );
-  }
   // Keep the worker alive until a pending import-map mirror write
   // lands (review #7: the save must ride event.waitUntil, not a
   // timer the browser can sleep through).
@@ -2956,8 +3032,8 @@ self.addEventListener("push", (event) => {
     typeof data.title === "string" && data.title ? data.title : "Web OS";
   const options = {
     body: typeof data.body === "string" ? data.body : "",
-    icon: "/icons/icon-192.png",
-    badge: "/icons/icon-192.png",
+    icon: swBase("/icons/icon-192.png"),
+    badge: swBase("/icons/icon-192.png"),
     data: {
       url: typeof data.url === "string" && data.url ? data.url : "/",
     },
@@ -2969,7 +3045,7 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const target =
-    (event.notification.data && event.notification.data.url) || "/";
+    (event.notification.data && event.notification.data.url) || swBase("/");
   event.waitUntil(
     (async () => {
       const all = await self.clients.matchAll({

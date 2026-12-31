@@ -8,8 +8,11 @@
     />
     <title>Web OS</title>
     <meta name="description" content="ブラウザで動くデスクトップ環境 Web OS" />
+    <meta name="application-name" content="Web OS" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="google-site-verification" content="RlCEU6y91H8I4MtuZpdspIaS-HdEWpuTRO5ZblO0Fek" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
     <meta name="theme-color" content="#0f172a" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
@@ -17,89 +20,12 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Web OS" />
-    <!-- build: 2026-12-30 redeploy-fix1 -->
-    <script type="module" crossorigin src="/assets/index-BHFWXOj3.js"></script>
-    <link rel="modulepreload" crossorigin href="/assets/pg-MQjVfiGi.js">
-    <link rel="stylesheet" crossorigin href="/assets/index-DZnyFkDH.css">
+    <!-- build: 2026-12-31 redeploy-fix1 -->
+    <script type="module" crossorigin src="/assets/index-0nztQQZZ.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/pg-DwArLzZm.js">
+    <link rel="stylesheet" crossorigin href="/assets/index-meyfqLX0.css">
   </head>
-  <body><style>
-#hubstudy{position:fixed;inset:0;z-index:2147483647;background:#f7f5ee;color:#22201a;font-family:"Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;padding:28px 18px;transition:opacity .35s ease}
-#hubstudy.hs-hide{opacity:0;pointer-events:none}
-#hubstudy .hs-head{width:100%;max-width:560px;display:flex;align-items:center;gap:10px}
-#hubstudy .hs-logo{width:34px;height:34px;border-radius:9px;background:#2e7d5b;display:flex;align-items:center;justify-content:center;flex:none}
-#hubstudy .hs-title{font-size:19px;font-weight:700;letter-spacing:.02em}
-#hubstudy .hs-sub{font-size:12px;color:#7a7568}
-#hubstudy .hs-tabs{display:flex;gap:8px;margin:26px 0 14px}
-#hubstudy .hs-tab{border:1px solid #d8d2c2;background:#fff;color:#55503f;border-radius:999px;padding:6px 18px;font-size:14px;cursor:pointer;font-family:inherit}
-#hubstudy .hs-tab.hs-on{background:#2e7d5b;border-color:#2e7d5b;color:#fff;font-weight:700}
-#hubstudy .hs-card{width:100%;max-width:560px;background:#fff;border:1px solid #e3ddcc;border-radius:16px;box-shadow:0 6px 24px rgba(60,50,20,.08);padding:34px 28px 26px;text-align:center}
-#hubstudy .hs-q-label{font-size:12px;color:#2e7d5b;font-weight:700;letter-spacing:.14em;margin-bottom:14px}
-#hubstudy .hs-q{font-size:30px;font-weight:700;line-height:1.45;min-height:88px;display:flex;align-items:center;justify-content:center}
-#hubstudy .hs-a{font-size:19px;color:#2e7d5b;font-weight:700;min-height:30px;margin-top:10px;visibility:hidden}
-#hubstudy .hs-a.hs-show{visibility:visible}
-#hubstudy .hs-btns{display:flex;gap:10px;justify-content:center;margin-top:20px;flex-wrap:wrap}
-#hubstudy .hs-btn{border:1px solid #d8d2c2;background:#fbf9f2;color:#33301f;border-radius:10px;padding:10px 22px;font-size:15px;cursor:pointer;font-family:inherit}
-#hubstudy .hs-btn.hs-main{background:#2e7d5b;border-color:#2e7d5b;color:#fff;font-weight:700}
-#hubstudy .hs-bar{width:100%;max-width:560px;height:5px;background:#e7e1cf;border-radius:99px;margin-top:26px;overflow:hidden}
-#hubstudy .hs-bar i{display:block;height:100%;width:100%;background:#2e7d5b;border-radius:99px;transform-origin:left;animation:hs-count 3s linear forwards}
-@keyframes hs-count{from{transform:scaleX(1)}to{transform:scaleX(0)}}
-#hubstudy .hs-note{margin-top:12px;font-size:12px;color:#8a8474}
-@media(prefers-color-scheme:dark){#hubstudy{background:#171914;color:#ece9dd}#hubstudy .hs-card{background:#20231c;border-color:#333829}#hubstudy .hs-tab{background:#20231c;border-color:#3a4030;color:#c9c4b2}#hubstudy .hs-btn{background:#262a20;border-color:#3a4030;color:#ece9dd}#hubstudy .hs-bar{background:#2c3024}}
-</style>
-<div id="hubstudy" role="dialog" aria-label="学習ドリル">
-  <div class="hs-head">
-    <div class="hs-logo"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></div>
-    <div><div class="hs-title">まなびドリル</div><div class="hs-sub">今日の復習・1日3分</div></div>
-  </div>
-  <div class="hs-tabs" id="hubstudy-tabs"></div>
-  <div class="hs-card" id="hubstudy-card">
-    <div class="hs-q-label" id="hubstudy-qlabel"></div>
-    <div class="hs-q" id="hubstudy-q"></div>
-    <div class="hs-a" id="hubstudy-a"></div>
-    <div class="hs-btns">
-      <button type="button" class="hs-btn" id="hubstudy-show">答えを見る</button>
-      <button type="button" class="hs-btn" id="hubstudy-next">次の問題</button>
-      <button type="button" class="hs-btn hs-main" id="hubstudy-go">進む</button>
-    </div>
-  </div>
-  <div class="hs-bar"><i></i></div>
-  <div class="hs-note">まもなく次の画面に進みます</div>
-</div>
-<script>
-(function(){
-  var DATA={
-    "国語":[["「走る」の読み方は？","はしる"],["「海」の読み方は？","うみ"],["「強い」の反対の言葉は？","弱い"],["「山」の読み方は？","やま"]],
-    "算数":[["7 + 8 = ?","15"],["12 × 3 = ?","36"],["45 ÷ 5 = ?","9"],["100 − 37 = ?","63"]],
-    "英語":[["「りんご」は英語で？","apple"],["「ありがとう」は英語で？","thank you"],["「本」は英語で？","book"],["「水」は英語で？","water"]]
-  };
-  var root=document.getElementById("hubstudy"); if(!root) return;
-  var tabs=document.getElementById("hubstudy-tabs"),ql=document.getElementById("hubstudy-qlabel"),
-      q=document.getElementById("hubstudy-q"),a=document.getElementById("hubstudy-a");
-  var subject="国語",idx=Math.floor(Math.random()*4),done=false;
-  function render(){
-    ql.textContent=subject+"・問題 "+(idx+1);
-    q.textContent=DATA[subject][idx][0];
-    a.textContent="答え："+DATA[subject][idx][1];
-    a.classList.remove("hs-show");
-    Array.prototype.forEach.call(tabs.children,function(b){b.classList.toggle("hs-on",b.textContent===subject);});
-  }
-  Object.keys(DATA).forEach(function(s){
-    var b=document.createElement("button");b.type="button";b.className="hs-tab";b.textContent=s;
-    b.addEventListener("click",function(ev){ev.stopPropagation();subject=s;idx=0;render();});
-    tabs.appendChild(b);
-  });
-  document.getElementById("hubstudy-show").addEventListener("click",function(ev){ev.stopPropagation();a.classList.toggle("hs-show");});
-  document.getElementById("hubstudy-next").addEventListener("click",function(ev){ev.stopPropagation();idx=(idx+1)%DATA[subject].length;render();});
-  function go(){if(done)return;done=true;root.classList.add("hs-hide");setTimeout(function(){root.remove();},400);}
-  document.getElementById("hubstudy-go").addEventListener("click",function(ev){ev.stopPropagation();go();});
-  document.getElementById("hubstudy-card").addEventListener("click",function(ev){ev.stopPropagation();});
-  root.addEventListener("click",go);
-  document.addEventListener("keydown",function(ev){if(ev.key==="Escape")go();});
-  render();
-  setTimeout(go,3000);
-})();
-</script>
-
+  <body>
     <div id="root"></div>
     <script>
       // Cloudflare Web Analytics (manual install, 2026-12-12): the

@@ -36,7 +36,7 @@
 //    path and its old behavior).
 //
 // Path selection (2026-12-08, owner request: a Wisp-independent
-// route, because the single tatu box — planned suspends, free-plan
+// route, because the single self-hosted box — planned suspends, free-plan
 // cooldowns — made the browser feel unstable): the relay Worker
 // also exposes /browse, a general-host variant of the same frame
 // protocol that enforces the bridge route policies server-side
@@ -215,20 +215,6 @@ export function wrapWithRelay(InnerClient) {
         opt && typeof opt.browse === "string" && opt.browse && opt.browse !== "off"
           ? opt.browse
           : null;
-      // Endpoint fallback chain (2026-12-28): alternate addresses
-      // for the same relay (hub forwarding / gateway projects).
-      // A network failure or relay 5xx on one address moves to
-      // the next; definitive answers return as-is.
-      const clean = (v) =>
-        Array.isArray(v)
-          ? v.filter((u) => typeof u === "string" && u && u !== "off")
-          : [];
-      this.relayUrls = this.relayUrl
-        ? [...new Set([this.relayUrl, ...clean(opt && opt.relayUrls)])]
-        : [];
-      this.browseUrls = this.browseUrl
-        ? [...new Set([this.browseUrl, ...clean(opt && opt.browseUrls)])]
-        : [];
       this.pathMode =
         opt && (opt.pathMode === "wisp" || opt.pathMode === "relay")
           ? opt.pathMode
@@ -264,7 +250,7 @@ export function wrapWithRelay(InnerClient) {
           const bytes = await bodyToBytes(body);
           if (bytes !== null) {
             try {
-              const res = await this.relayRequestChain(this.relayUrls, url, method, bytes, headers, signal);
+              const res = await this.relayRequest(this.relayUrl, url, method, bytes, headers, signal);
               reportRelay({ host, ok: true, status: res.status, via: "fetch" });
               return res;
             } catch (err) {
@@ -333,7 +319,7 @@ export function wrapWithRelay(InnerClient) {
       for (const leg of legs) {
         if (leg === "wisp") {
           try {
-            return await this.client.request(
+            const res = await this.client.request(
               remote,
               method,
               // A null body stays null (GET/HEAD): the buffered form
@@ -343,12 +329,16 @@ export function wrapWithRelay(InnerClient) {
               headers,
               signal,
             );
+            // 2026-12-30 analytics gaps: report the wisp leg success too so
+            // relay leg counts can tell wisp from browse/fetch fallbacks.
+            reportRelay({ host, ok: true, status: res && res.status, via: "wisp" });
+            return res;
           } catch (err) {
             lastError = err;
           }
           continue;
         }
-        const relayUrls = leg === "fetch" ? this.relayUrls : this.browseUrls;
+        const relayUrl = leg === "fetch" ? this.relayUrl : this.browseUrl;
         const buffered = await getBytes();
         if (buffered === null) {
           if (leg === "fetch") {
@@ -357,7 +347,7 @@ export function wrapWithRelay(InnerClient) {
           continue;
         }
         try {
-          const res = await this.relayRequestChain(relayUrls, url, method, buffered, headers, signal);
+          const res = await this.relayRequest(relayUrl, url, method, buffered, headers, signal);
           reportRelay({ host, ok: true, status: res.status, via: leg });
           return res;
         } catch (err) {
@@ -400,11 +390,13 @@ export function wrapWithRelay(InnerClient) {
       const hedgeTimer = setTimeout(startBrowse, HEDGE_DELAY_MS);
       const wispP = (async () => {
         try {
-          return await this.client.request(
+          const res = await this.client.request(
             remote, method,
             bytes !== null && body != null ? bytesToArrayBuffer(bytes) : body,
             headers, wispCtl.signal,
           );
+          reportRelay({ host, ok: true, status: res && res.status, via: "wisp" });
+          return res;
         } catch (err) {
           startBrowse(); // fast failure: don't wait out the hedge delay
           throw err;
@@ -413,7 +405,7 @@ export function wrapWithRelay(InnerClient) {
       const browseP = (async () => {
         await browseGate;
         try {
-          const res = await this.relayRequestChain(this.browseUrls, url, method, bytes, headers, browseCtl.signal);
+          const res = await this.relayRequest(this.browseUrl, url, method, bytes, headers, browseCtl.signal);
           reportRelay({ host, ok: true, status: res.status, via: "browse-hedge" });
           return res;
         } catch (err) {
@@ -443,25 +435,6 @@ export function wrapWithRelay(InnerClient) {
       } finally {
         clearTimeout(hedgeTimer);
       }
-    }
-
-    async relayRequestChain(urls, url, method, bytes, headers, signal) {
-      let lastError = null;
-      for (const u of urls) {
-        try {
-          return await this.relayRequest(u, url, method, bytes, headers, signal);
-        } catch (err) {
-          lastError = err;
-          // Only address-level failures move to the next candidate:
-          // network errors and relay/gateway 5xx. A definitive
-          // relay refusal (403 policy / Pro gate) is the same on
-          // every address and must surface immediately.
-          const msg = String(err && err.message ? err.message : err);
-          if (/relay answered HTTP (400|401|403|404|429)/.test(msg)) throw err;
-          if (signal && signal.aborted) throw err;
-        }
-      }
-      throw lastError ?? new Error("relay endpoints unreachable");
     }
 
     async relayRequest(relayUrl, url, method, bytes, headers, signal) {
